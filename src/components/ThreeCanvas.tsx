@@ -3,6 +3,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, Grid, Environment } from '@react-three/drei';
 import * as THREE from 'three';
 import { CarModel } from './CarModel';
+import { EvChassisModel } from './3d/EvChassisModel';
 import { 
   Maximize2, 
   Compass, 
@@ -192,7 +193,83 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({
   gate3Status
 }) => {
   const [presetView, setPresetView] = useState<string | null>(null);
-  
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  interface JointTooltipData {
+    id: string;
+    name: string;
+    status: 'nominal' | 'anomaly';
+    x: number;
+    y: number;
+  }
+  const [jointTooltip, setJointTooltip] = useState<JointTooltipData | null>(null);
+
+  const handleJointClick = (joint: { id: string; name: string; status: 'nominal' | 'anomaly'; event: any }) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const x = rect ? (joint.event.clientX - rect.left) : joint.event.clientX;
+    const y = rect ? (joint.event.clientY - rect.top) : joint.event.clientY;
+    
+    setJointTooltip({
+      id: joint.id,
+      name: joint.name,
+      status: joint.status,
+      x,
+      y
+    });
+  };
+
+  const getJointHistory = (id: string) => {
+    switch (id) {
+      case 'joint_stamping':
+        return {
+          title: 'ARS Acoustic Resonance Trend',
+          unit: 'Hz',
+          history: [
+            { run: 'Run #38', val: 420, label: 'NOMINAL' },
+            { run: 'Run #39', val: 418, label: 'NOMINAL' },
+            { run: 'Run #40', val: 421, label: 'NOMINAL' },
+            { run: 'Run #41', val: 382, label: 'ANOMALY' },
+            { run: 'Run #42 (Active)', val: gate1Status === 'nominal' || materialType === 'mmc' ? 420 : 380, label: gate1Status === 'nominal' || materialType === 'mmc' ? 'NOMINAL' : 'MICROCRACK' }
+          ],
+          recommendation: gate1Status === 'nominal' || materialType === 'mmc'
+            ? 'Continue Production: Sill structural rigidity matches nominal signature.'
+            : 'Rework Required: Acoustic decay limit exceeded. Route chassis sill for reinforcement.'
+        };
+      case 'joint_welding':
+        return {
+          title: 'IR Seam Cooling Decays',
+          unit: '°C/s',
+          history: [
+            { run: 'Run #38', val: 18.2, label: 'NOMINAL' },
+            { run: 'Run #39', val: 17.9, label: 'NOMINAL' },
+            { run: 'Run #40', val: 31.4, label: 'VOID ANOMALY' },
+            { run: 'Run #41', val: 18.0, label: 'NOMINAL' },
+            { run: 'Run #42 (Active)', val: gate2Status === 'nominal' ? 18.5 : 33.0, label: gate2Status === 'nominal' ? 'NOMINAL' : 'COLD WELD' }
+          ],
+          recommendation: gate2Status === 'nominal'
+            ? 'Continue Production: Weld seam penetration holds specification limits.'
+            : 'Immediate Line Stop: Void gap detected in joint ST2. Clean laser emitter head.'
+        };
+      case 'joint_marriage':
+        return {
+          title: 'Bolting Fastening Torque Profile',
+          unit: 'kN',
+          history: [
+            { run: 'Run #38', val: 15.1, label: 'NOMINAL' },
+            { run: 'Run #39', val: 14.8, label: 'NOMINAL' },
+            { run: 'Run #40', val: 15.3, label: 'NOMINAL' },
+            { run: 'Run #41', val: 11.2, label: 'ANOMALY' },
+            { run: 'Run #42 (Active)', val: gate3Status === 'nominal' ? 15.0 : 11.8, label: gate3Status === 'nominal' ? 'NOMINAL' : 'LOOSE CLAMP' }
+          ],
+          recommendation: gate3Status === 'nominal'
+            ? 'Continue Production: Underbody lock bolts achieved target 15 kN tension.'
+            : 'Rework Required: Mount clamp #4 holds insufficient preload. Initiate retorque.'
+        };
+      default:
+        return null;
+    }
+  };
+
   // Placement coordinates for snapping ghost rendering
   const [ghostPos, setGhostPos] = useState<[number, number, number] | null>(null);
   const [ghostComp, setGhostComp] = useState<string | null>(null);
@@ -206,7 +283,7 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({
   }, [activePlacingSensor, activePlacingComponent]);
 
   return (
-    <div className="canvas-container">
+    <div ref={containerRef} className="canvas-container" style={{ position: 'relative', width: '100%', height: '100%' }}>
       {/* Raycast Snap Mode Notification Indicator */}
       {(activePlacingSensor || activePlacingComponent) && (
         <div className="ghost-indicator">
@@ -256,26 +333,10 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({
       >
         <color attach="background" args={[colorMode === 'light' ? '#f1f5f9' : '#030406']} />
 
-        {/* Advanced Realistic Studio Lighting */}
-        <ambientLight intensity={viewTheme === 'realistic' ? 0.8 : 0.4} />
-        
-        {/* Primary Studio Spot / Highlight Keylight */}
-        <directionalLight 
-          position={[5, 8, 5]} 
-          intensity={viewTheme === 'realistic' ? 2.2 : 1.2} 
-          castShadow 
-          shadow-mapSize={[2048, 2048]}
-          shadow-bias={-0.0001}
-          shadow-camera-far={15}
-          shadow-camera-left={-4}
-          shadow-camera-right={4}
-          shadow-camera-top={4}
-          shadow-camera-bottom={-4}
-        />
-        
-        {/* Soft fill light */}
-        <directionalLight position={[-5, 4, -5]} intensity={0.6} />
-        <pointLight position={[0, 4, 0]} intensity={0.5} color="#e0f2fe" />
+        {/* Unified 3-point Studio Setup */}
+        <ambientLight intensity={1.5} color="#94A3B8" />
+        <directionalLight position={[12, 18, 12]} intensity={3.5} color="#FFFFFF" castShadow />
+        <directionalLight position={[-12, -8, -12]} intensity={2.8} color="#00F0FF" />
         
         {/* Dynamic Studio HDR reflections in Realistic vehicle mode */}
         {viewTheme === 'realistic' && <Environment preset="city" />}
@@ -298,48 +359,69 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({
         )}
 
         {/* Dynamic parametric components & SUV model */}
-        <CarModel 
-          activeTab={activeTab}
-          driveProfile={driveProfile}
-          vehicleStructure={vehicleStructure}
-          placedSensors={placedSensors}
-          setPlacedSensors={setPlacedSensors}
-          components={components}
-          setComponents={setComponents}
-          activePlacingSensor={activePlacingSensor}
-          setActivePlacingSensor={setActivePlacingSensor}
-          activePlacingComponent={activePlacingComponent}
-          setActivePlacingComponent={setActivePlacingComponent}
-          selectedComponentId={selectedComponentId}
-          setSelectedComponentId={setSelectedComponentId}
-          selectedSensorId={selectedSensorId}
-          setSelectedSensorId={setSelectedSensorId}
-          simulating={simulating}
-          timelineVal={timelineVal}
-          ghostPos={ghostPos}
-          setGhostPos={setGhostPos}
-          ghostComp={ghostComp}
-          setGhostComp={setGhostComp}
-          viewMode={viewMode}
-          transformMode={transformMode}
-          addConsoleLog={addConsoleLog}
-          viewTheme={viewTheme}
-          colorMode={colorMode}
-          
-          // Forward custom states to CarModel
-          stampingStrike={stampingStrike}
-          weldInspect={weldInspect}
-          ultrasonicPulse={ultrasonicPulse}
-          boltTensions={boltTensions}
-          selectedBolt={selectedBolt}
-          setSelectedBolt={setSelectedBolt}
-          materialType={materialType}
-          mmcConcentration={mmcConcentration}
-          sillThickness={sillThickness}
-          gate1Status={gate1Status}
-          gate2Status={gate2Status}
-          gate3Status={gate3Status}
-        />
+        {['stamping', 'welding', 'marriage'].includes(activeTab) ? (
+          <group>
+            <EvChassisModel 
+              activeStation={activeTab === 'stamping' ? 1 : activeTab === 'welding' ? 2 : 3}
+              hasFailed={gate1Status === 'microcrack_detected' || gate2Status === 'cold_weld_detected' || gate3Status === 'uneven_load_detected'}
+              failStation={gate1Status === 'microcrack_detected' ? 1 : gate2Status === 'cold_weld_detected' ? 2 : gate3Status === 'uneven_load_detected' ? 3 : 0}
+              gate1Status={gate1Status}
+              gate2Status={gate2Status}
+              gate3Status={gate3Status}
+              materialType={materialType}
+              onJointClick={(id, name, status, event) => handleJointClick({ id, name, status, event })}
+              clamping={boltTensions.reduce((a, b) => a + b, 0) / boltTensions.length}
+              frequency={gate1Status === 'microcrack_detected' ? 380 : 420}
+              clearance={gate2Status === 'cold_weld_detected' ? 7.5 : 12.0}
+              coolingRate={gate2Status === 'cold_weld_detected' ? 33.0 : 18.5}
+              isInteractive={true}
+            />
+          </group>
+        ) : (
+          <CarModel 
+            onJointClick={handleJointClick}
+            activeTab={activeTab}
+            driveProfile={driveProfile}
+            vehicleStructure={vehicleStructure}
+            placedSensors={placedSensors}
+            setPlacedSensors={setPlacedSensors}
+            components={components}
+            setComponents={setComponents}
+            activePlacingSensor={activePlacingSensor}
+            setActivePlacingSensor={setActivePlacingSensor}
+            activePlacingComponent={activePlacingComponent}
+            setActivePlacingComponent={setActivePlacingComponent}
+            selectedComponentId={selectedComponentId}
+            setSelectedComponentId={setSelectedComponentId}
+            selectedSensorId={selectedSensorId}
+            setSelectedSensorId={setSelectedSensorId}
+            simulating={simulating}
+            timelineVal={timelineVal}
+            ghostPos={ghostPos}
+            setGhostPos={setGhostPos}
+            ghostComp={ghostComp}
+            setGhostComp={setGhostComp}
+            viewMode={viewMode}
+            transformMode={transformMode}
+            addConsoleLog={addConsoleLog}
+            viewTheme={viewTheme}
+            colorMode={colorMode}
+            
+            // Forward custom states to CarModel
+            stampingStrike={stampingStrike}
+            weldInspect={weldInspect}
+            ultrasonicPulse={ultrasonicPulse}
+            boltTensions={boltTensions}
+            selectedBolt={selectedBolt}
+            setSelectedBolt={setSelectedBolt}
+            materialType={materialType}
+            mmcConcentration={mmcConcentration}
+            sillThickness={sillThickness}
+            gate1Status={gate1Status}
+            gate2Status={gate2Status}
+            gate3Status={gate3Status}
+          />
+        )}
 
         {/* Camera Lerper and Auto Focus */}
         <CameraController 
@@ -416,6 +498,126 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({
           <RotateCcw size={15} />
         </button>
       </div>
+
+      {jointTooltip && (
+        <div 
+          className="joint-tooltip-card border-glow"
+          style={{
+            position: 'absolute',
+            left: `${Math.min(jointTooltip.x, (containerRef.current?.clientWidth || 800) - 285)}px`,
+            top: `${Math.min(jointTooltip.y, (containerRef.current?.clientHeight || 600) - 235)}px`,
+            zIndex: 15,
+            width: '270px',
+            background: 'var(--panel-bg)',
+            backdropFilter: 'blur(12px)',
+            border: `1.5px solid ${jointTooltip.status === 'anomaly' ? 'var(--accent-magenta)' : 'var(--accent-green)'}`,
+            borderRadius: '8px',
+            padding: '12px',
+            boxShadow: `var(--shadow-lg), 0 0 15px ${jointTooltip.status === 'anomaly' ? 'var(--accent-magenta-dim)' : 'var(--accent-green-dim)'}`,
+            pointerEvents: 'auto',
+            animation: 'label-entrance 0.2s ease-out'
+          }}
+        >
+          {/* Header */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', borderBottom: '1px solid var(--panel-border)', paddingBottom: '4px' }}>
+            <span style={{ fontSize: '9.5px', fontWeight: 'bold', color: 'var(--text-primary)', letterSpacing: '0.04em' }}>
+              {jointTooltip.name}
+            </span>
+            <button 
+              onClick={() => setJointTooltip(null)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                fontSize: '11px',
+                fontWeight: 'bold',
+                padding: '0 4px'
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Telemetry Trend */}
+          {(() => {
+            const data = getJointHistory(jointTooltip.id);
+            if (!data) return null;
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '8px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  HISTORICAL DATA ({data.title})
+                </div>
+                
+                {/* SVG Mini Chart */}
+                <div style={{ height: '52px', position: 'relative', background: 'rgba(0,0,0,0.15)', borderRadius: '4px', border: '1px solid var(--panel-border)' }}>
+                  <svg width="100%" height="100%" viewBox="0 0 240 52">
+                    {/* Grid lines */}
+                    <line x1="0" y1="13" x2="240" y2="13" stroke="rgba(255,255,255,0.03)" strokeWidth="1" />
+                    <line x1="0" y1="26" x2="240" y2="26" stroke="rgba(255,255,255,0.03)" strokeWidth="1" />
+                    <line x1="0" y1="39" x2="240" y2="39" stroke="rgba(255,255,255,0.03)" strokeWidth="1" />
+                    
+                    {/* Line Path */}
+                    {(() => {
+                      const points = data.history.map((h, idx) => {
+                        const x = 20 + idx * 50;
+                        const maxVal = Math.max(...data.history.map(x => x.val));
+                        const minVal = Math.min(...data.history.map(x => x.val));
+                        const range = maxVal - minVal || 1;
+                        const y = 42 - ((h.val - minVal) / range) * 30;
+                        return { x, y, run: h.run, val: h.val, label: h.label };
+                      });
+                      
+                      const pathD = points.reduce((acc, p, idx) => {
+                        return idx === 0 ? `M ${p.x} ${p.y}` : `${acc} L ${p.x} ${p.y}`;
+                      }, '');
+                      
+                      return (
+                        <>
+                          <path d={pathD} fill="none" stroke={jointTooltip.status === 'anomaly' ? 'var(--accent-magenta)' : 'var(--accent-green)'} strokeWidth="2" />
+                          {points.map((p, idx) => (
+                            <g key={idx}>
+                              <circle 
+                                cx={p.x} 
+                                cy={p.y} 
+                                r={idx === 4 ? 4 : 3} 
+                                fill={p.label.includes('ANOMALY') || p.label.includes('MICROCRACK') || p.label.includes('VOID') || p.label.includes('SLIP') || p.label.includes('UNDER') ? '#ef4444' : '#10b981'} 
+                                stroke="#fff"
+                                strokeWidth="1"
+                              />
+                              <text x={p.x} y={p.y - 6} fill="var(--text-primary)" fontSize="6" textAnchor="middle" fontFamily="monospace" fontWeight="bold">
+                                {p.val.toFixed(0)}{data.unit}
+                              </text>
+                            </g>
+                          ))}
+                        </>
+                      );
+                    })()}
+                  </svg>
+                </div>
+
+                {/* Recommendations */}
+                <div style={{
+                  background: jointTooltip.status === 'anomaly' ? 'var(--accent-magenta-dim)' : 'var(--accent-green-dim)',
+                  border: `1px solid ${jointTooltip.status === 'anomaly' ? 'var(--accent-magenta)' : 'var(--accent-green)'}`,
+                  borderRadius: '4px',
+                  padding: '6px 8px',
+                  fontSize: '8.5px',
+                  color: jointTooltip.status === 'anomaly' ? 'var(--accent-magenta)' : 'var(--accent-green)',
+                  fontFamily: 'var(--font-sans)',
+                  fontWeight: 'bold',
+                  lineHeight: '1.2'
+                }}>
+                  <div style={{ fontSize: '7.5px', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-primary)', marginBottom: '3px' }}>
+                    AI ROUTING RECOMMENDATION:
+                  </div>
+                  {data.recommendation}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
     </div>
   );
 };

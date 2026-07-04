@@ -9,8 +9,9 @@ import {
 import type { VehicleComponent, Sensor, VehicleStructure } from '../App';
 
 interface RightPanelProps {
+  collapsed?: boolean;
   driveProfile?: 'static' | 'braking' | 'acceleration' | 'slalom' | 'pothole' | 'side_impact';
-  activeTab: 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
+  activeTab: 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
   selectedComponentId: string | null;
   setSelectedComponentId: (id: string | null) => void;
   selectedSensorId: string | null;
@@ -41,6 +42,12 @@ interface RightPanelProps {
   gate1Status: 'nominal' | 'microcrack_detected';
   gate2Status: 'nominal' | 'cold_weld_detected';
   gate3Status: 'nominal' | 'uneven_load_detected';
+
+  // SEN props
+  senLoadVal?: number;
+  senVibeVal?: number;
+  senDistVal?: number;
+  senInspectionState?: 'idle' | 'running' | 'complete';
 }
 
 const componentStaticData: Record<string, {
@@ -92,6 +99,7 @@ const materialSpecs: Record<string, {
 };
 
 export const RightPanel: React.FC<RightPanelProps> = ({
+  collapsed,
   activeTab,
   driveProfile = 'static',
   selectedComponentId,
@@ -110,8 +118,128 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   setSelectedBolt,
   gate1Status,
   gate2Status,
-  gate3Status
+  gate3Status,
+
+  // SEN props
+  senLoadVal,
+  senVibeVal,
+  senDistVal,
+  senInspectionState
 }) => {
+
+  // SHIELD Edge Node (SEN) Inspector
+  const renderSenInspector = () => {
+    const isLoadOk = (senLoadVal! >= 2.0 && senLoadVal! <= 4.5);
+    const isVibeOk = (senVibeVal! < 0.3);
+    const isDistOk = (senDistVal! >= 35.0 && senDistVal! <= 45.0);
+    const isPass = isLoadOk && isVibeOk && isDistOk;
+
+    return (
+      <div className="panel-body">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+          <span className="section-title">SEN Telemetry Dashboard</span>
+          <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: '2px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>
+            COM4 BRIDGE
+          </span>
+        </div>
+
+        <div className="inspector-group" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div>
+            <span style={{ fontSize: '9px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Edge Computing Decisions
+            </span>
+            <div style={{
+              marginTop: '6px',
+              padding: '12px',
+              borderRadius: '4px',
+              background: senInspectionState === 'idle' 
+                ? 'rgba(59, 130, 246, 0.08)' 
+                : senInspectionState === 'running' 
+                  ? 'rgba(234, 179, 8, 0.08)' 
+                  : isPass ? 'rgba(16, 185, 129, 0.08)' : 'rgba(244, 63, 94, 0.08)',
+              border: '1px solid var(--panel-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>Inspection Mode:</span>
+                <span style={{ 
+                  fontSize: '11px', 
+                  fontWeight: 'bold',
+                  color: senInspectionState === 'idle' 
+                    ? 'var(--accent-cyan)' 
+                    : senInspectionState === 'running' 
+                      ? 'var(--accent-yellow)' 
+                      : isPass ? 'var(--accent-green)' : 'var(--accent-magenta)'
+                }}>
+                  {senInspectionState === 'idle' && 'STANDBY'}
+                  {senInspectionState === 'running' && 'RUNNING SWEEP'}
+                  {senInspectionState === 'complete' && (isPass ? 'PASS (NOMINAL)' : 'FAIL (ANOMALY)')}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '10px', color: 'var(--text-secondary)' }}>Buzzer Alarm:</span>
+                <span style={{ fontSize: '11px', fontWeight: 'bold', color: (!isPass && senInspectionState === 'complete') ? 'var(--accent-magenta)' : 'var(--text-muted)' }}>
+                  {(!isPass && senInspectionState === 'complete') ? 'ACTIVE (PULSED)' : 'OFF'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--panel-border)', paddingTop: '10px' }}>
+            <span style={{ fontSize: '9px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Edge Sensor Status
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
+              <div className="spec-row">
+                <span className="spec-label">HX711 Load Cell:</span>
+                <span className="spec-val" style={{ color: isLoadOk ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {isLoadOk ? 'NOMINAL' : 'ANOMALY (LOAD ERROR)'}
+                </span>
+              </div>
+              <div className="spec-row">
+                <span className="spec-label">MPU6050 Vibration:</span>
+                <span className="spec-val" style={{ color: isVibeOk ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {isVibeOk ? 'NOMINAL' : 'EXCESSIVE FAULT'}
+                </span>
+              </div>
+              <div className="spec-row">
+                <span className="spec-label">HC-SR04 Clearance:</span>
+                <span className="spec-val" style={{ color: isDistOk ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {isDistOk ? 'NOMINAL' : 'ALIGNMENT FAULT'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--panel-border)', paddingTop: '10px' }}>
+            <span style={{ fontSize: '9px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Node I/O Port Mapping
+            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px', fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>UART Baud Rate:</span>
+                <span style={{ color: '#fff' }}>115200 bps</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>I2C Address List:</span>
+                <span style={{ color: '#fff' }}>0x3C (OLED), 0x68 (IMU)</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>HX711 Pins:</span>
+                <span style={{ color: '#fff' }}>D2 (DOUT), D3 (SCK)</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Ultrasonic Pins:</span>
+                <span style={{ color: '#fff' }}>D4 (TRIG), D5 (ECHO)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   // Gate 1 Inspector (Stamping)
   const renderStampingInspector = () => {
@@ -551,10 +679,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   };
 
   return (
-    <div className="sidebar-panel right">
+    <div className={"sidebar-panel right" + (collapsed ? " collapsed" : "")}>
       <div className="panel-header">
         <h3>
           <Sliders size={14} className="app-logo" />
+          {activeTab === 'sen' && 'SEN Telemetry'}
           {activeTab === 'stamping' && 'Stamping Inspector'}
           {activeTab === 'welding' && 'Welding Integrity'}
           {activeTab === 'marriage' && 'Elongation Transducer'}
@@ -563,6 +692,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </h3>
       </div>
       
+      {activeTab === 'sen' && renderSenInspector()}
       {activeTab === 'stamping' && renderStampingInspector()}
       {activeTab === 'welding' && renderWeldingInspector()}
       {activeTab === 'marriage' && renderMarriageInspector()}

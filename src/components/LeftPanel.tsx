@@ -5,12 +5,16 @@ import {
   AlertTriangle,
   Zap,
   Shield,
-  FileCheck
+  FileCheck,
+  Cpu,
+  Play,
+  CheckCircle
 } from 'lucide-react';
 import type { VehicleComponent, Sensor } from '../App';
 
 interface LeftPanelProps {
-  activeTab: 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
+  collapsed?: boolean;
+  activeTab: 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
   selectedComponentId: string | null;
   setSelectedComponentId: (id: string | null) => void;
   selectedSensorId: string | null;
@@ -52,11 +56,24 @@ interface LeftPanelProps {
   setBoltTensions: React.Dispatch<React.SetStateAction<number[]>>;
   selectedBolt: number | null;
   setSelectedBolt: (index: number | null) => void;
+
+  // SEN props
+  senLoadVal?: number;
+  setSenLoadVal?: (val: number) => void;
+  senVibeVal?: number;
+  setSenVibeVal?: (val: number) => void;
+  senDistVal?: number;
+  setSenDistVal?: (val: number) => void;
+  senInspectionState?: 'idle' | 'running' | 'complete';
+  triggerSenInspection?: () => void;
+  senResult?: 'none' | 'pass' | 'fail';
 }
 
 
 
 export const LeftPanel: React.FC<LeftPanelProps> = ({
+  collapsed,
+  // ... other props
   activeTab,
   gate1Status,
   setGate1Status,
@@ -82,7 +99,18 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   setSelectedBolt,
   addConsoleLog,
   driveProfile = 'static',
-  setDriveProfile
+  setDriveProfile,
+
+  // SEN props
+  senLoadVal,
+  setSenLoadVal,
+  senVibeVal,
+  setSenVibeVal,
+  senDistVal,
+  setSenDistVal,
+  senInspectionState,
+  triggerSenInspection,
+  senResult
 }) => {
 
   // Gate 1 (Stamping) - Strike handler
@@ -190,7 +218,151 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   };
 
   return (
-    <div className="sidebar-panel">
+    <div className={"sidebar-panel" + (collapsed ? " collapsed" : "")}>
+      {/* ================= SHIELD EDGE NODE (SEN) TAB ================= */}
+      {activeTab === 'sen' && (
+        <>
+          <div className="panel-header">
+            <h3>
+              <Cpu size={14} className="app-logo" style={{ color: 'var(--accent-cyan)' }} />
+              SEN Inspection Inputs
+            </h3>
+            <span className="app-subtitle" style={{ color: 'var(--accent-cyan)' }}>TEST CONTROLS</span>
+          </div>
+          <div className="tree-container-scroll" style={{ flex: '1', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '14px', overflowY: 'auto' }}>
+            <p className="helper-text" style={{ marginBottom: '4px' }}>
+              Configure simulated EV battery-to-chassis assembly variables to test the edge node quality inspection loop:
+            </p>
+
+            <div className="control-item">
+              <div className="control-label-row">
+                <span>Battery Box Load (kN)</span>
+                <span className="control-val" style={{ color: (senLoadVal! >= 2.0 && senLoadVal! <= 4.5) ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {senLoadVal?.toFixed(1)} kN
+                </span>
+              </div>
+              <input 
+                type="range" 
+                className="cad-slider"
+                min="0.0" 
+                max="10.0" 
+                step="0.1" 
+                value={senLoadVal} 
+                onChange={(e) => setSenLoadVal!(parseFloat(e.target.value))} 
+                disabled={senInspectionState === 'running'}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                <span>0.0 kN</span>
+                <span>Limits: 2.0 - 4.5 kN</span>
+                <span>10.0 kN</span>
+              </div>
+            </div>
+
+            <div className="control-item" style={{ marginTop: '10px' }}>
+              <div className="control-label-row">
+                <span>Joint Vibration (g)</span>
+                <span className="control-val" style={{ color: (senVibeVal! < 0.3) ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {senVibeVal?.toFixed(3)} g
+                </span>
+              </div>
+              <input 
+                type="range" 
+                className="cad-slider"
+                min="0.00" 
+                max="2.00" 
+                step="0.01" 
+                value={senVibeVal} 
+                onChange={(e) => setSenVibeVal!(parseFloat(e.target.value))} 
+                disabled={senInspectionState === 'running'}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                <span>0.0 g</span>
+                <span>Limit: &lt; 0.300 g</span>
+                <span>2.0 g</span>
+              </div>
+            </div>
+
+            <div className="control-item" style={{ marginTop: '10px' }}>
+              <div className="control-label-row">
+                <span>Clearance Distance (mm)</span>
+                <span className="control-val" style={{ color: (senDistVal! >= 35.0 && senDistVal! <= 45.0) ? 'var(--accent-green)' : 'var(--accent-magenta)', fontWeight: 'bold' }}>
+                  {senDistVal?.toFixed(0)} mm
+                </span>
+              </div>
+              <input 
+                type="range" 
+                className="cad-slider"
+                min="10" 
+                max="80" 
+                step="1" 
+                value={senDistVal} 
+                onChange={(e) => setSenDistVal!(parseInt(e.target.value))} 
+                disabled={senInspectionState === 'running'}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                <span>10 mm</span>
+                <span>Limits: 35 - 45 mm</span>
+                <span>80 mm</span>
+              </div>
+            </div>
+
+            <div style={{ marginTop: '16px', borderTop: '1px solid var(--panel-border)', paddingTop: '16px' }}>
+              <button 
+                className="action-btn"
+                onClick={triggerSenInspection}
+                disabled={senInspectionState === 'running'}
+                style={{
+                  width: '100%',
+                  background: (senInspectionState === 'running') ? 'var(--bg-darker)' : 'linear-gradient(135deg, var(--accent-cyan), var(--accent-purple))',
+                  border: 'none',
+                  color: '#fff',
+                  padding: '10px',
+                  borderRadius: '6px',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  boxShadow: '0 4px 12px rgba(6, 182, 212, 0.15)',
+                  transition: 'all 0.2s'
+                }}
+              >
+                <Play size={13} fill="currentColor" />
+                <span>{senInspectionState === 'running' ? 'SWEEPING SENSORS...' : 'RUN INSPECTION CYCLE'}</span>
+              </button>
+            </div>
+
+            {senInspectionState === 'complete' && (
+              <div style={{
+                marginTop: '10px',
+                padding: '12px',
+                borderRadius: '6px',
+                background: senResult === 'pass' ? 'rgba(16, 185, 129, 0.08)' : 'rgba(244, 63, 94, 0.08)',
+                border: `1px solid ${senResult === 'pass' ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}>
+                {senResult === 'pass' ? (
+                  <>
+                    <CheckCircle size={16} style={{ color: 'var(--accent-green)' }} />
+                    <span style={{ fontSize: '10px', color: 'var(--accent-green)', fontWeight: 'bold' }}>INSPECTION PASS: Nominals Validated</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle size={16} style={{ color: 'var(--accent-magenta)' }} fill="rgba(244, 63, 94, 0.1)" />
+                    <span style={{ fontSize: '10px', color: 'var(--accent-magenta)', fontWeight: 'bold' }}>INSPECTION FAIL: Defect Detected!</span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
       {/* ================= STAMPING TAB (GATE 1) ================= */}
       {activeTab === 'stamping' && (
         <>

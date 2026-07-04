@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import type { VehicleComponent, Sensor, VehicleStructure } from '../App';
 
 interface CarModelProps {
+  onJointClick?: (joint: { id: string; name: string; status: 'nominal' | 'anomaly'; event: any }) => void;
   activeTab: 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
   vehicleStructure: VehicleStructure;
   placedSensors: Sensor[];
@@ -166,6 +167,7 @@ const getStressColor = (component: VehicleComponent, vehicleStructure: VehicleSt
 };
 
 export const CarModel: React.FC<CarModelProps> = ({
+  onJointClick,
   activeTab,
   vehicleStructure,
   placedSensors,
@@ -201,7 +203,8 @@ export const CarModel: React.FC<CarModelProps> = ({
   setSelectedBolt,
   materialType,
   gate1Status,
-  gate2Status
+  gate2Status,
+  gate3Status
 }) => {
   const [hoveredComponentId, setHoveredComponentId] = useState<string | null>(null);
 
@@ -1517,9 +1520,7 @@ export const CarModel: React.FC<CarModelProps> = ({
     if (activeTab !== 'twin') return null;
 
     const gc = vehicleStructure.groundClearance;
-    const wb = vehicleStructure.wheelbase;
-    const bt = vehicleStructure.chassisThickness;
-    const railZ = vehicleStructure.batteryScaleX / 2 + 0.08 + bt;
+
 
     let frontMagnitude = 1.0;
     let rearMagnitude = 1.0;
@@ -1827,6 +1828,97 @@ export const CarModel: React.FC<CarModelProps> = ({
           </mesh>
         </group>
       )}
+
+      {/* Clickable Inspection Joint Nodes */}
+      {viewTheme !== 'realistic' && (
+        <group>
+          {/* Joint 1: Left Sill Stamping Joint */}
+          <JointNode 
+            id="joint_stamping"
+            name="Sill Stamping Structural Joint (ST1)"
+            position={[0.4, 0.22, 0.52]}
+            status={gate1Status === 'microcrack_detected' && materialType !== 'mmc' ? 'anomaly' : 'nominal'}
+            onClick={onJointClick}
+          />
+          {/* Joint 2: Flange Welding Joint */}
+          <JointNode 
+            id="joint_welding"
+            name="Flange Weld Seam Joint (ST2)"
+            position={[-0.45, 0.22, 0.42]}
+            status={gate2Status === 'cold_weld_detected' ? 'anomaly' : 'nominal'}
+            onClick={onJointClick}
+          />
+          {/* Joint 3: Battery Marriage Joint (Bolt 4) */}
+          <JointNode 
+            id="joint_marriage"
+            name="Battery Marriage Mount Bolt #4 (ST3)"
+            position={[0.0, 0.08, 0.42]}
+            status={gate3Status === 'uneven_load_detected' ? 'anomaly' : 'nominal'}
+            onClick={onJointClick}
+          />
+        </group>
+      )}
+    </group>
+  );
+};
+
+// Clickable joint sub-component helper
+const JointNode = ({ 
+  id, 
+  name, 
+  position, 
+  status, 
+  onClick 
+}: { 
+  id: string; 
+  name: string; 
+  position: [number, number, number]; 
+  status: 'nominal' | 'anomaly'; 
+  onClick?: (joint: { id: string; name: string; status: 'nominal' | 'anomaly'; event: any }) => void;
+}) => {
+  const meshRef = useRef<THREE.Mesh>(null);
+  
+  // Animate pulse
+  useFrame((state) => {
+    if (meshRef.current) {
+      const time = state.clock.getElapsedTime();
+      const scale = 1.0 + Math.sin(time * (status === 'anomaly' ? 8 : 3)) * 0.15;
+      meshRef.current.scale.set(scale, scale, scale);
+    }
+  });
+
+  const color = status === 'anomaly' ? '#ef4444' : '#10b981';
+
+  return (
+    <group position={position}>
+      {/* Interactive click target */}
+      <mesh 
+        ref={meshRef}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick?.({ id, name, status, event: e });
+        }}
+      >
+        <sphereGeometry args={[0.065, 16, 16]} />
+        <meshStandardMaterial 
+          color={color} 
+          emissive={color} 
+          emissiveIntensity={status === 'anomaly' ? 2.5 : 1.0} 
+          roughness={0.1}
+          metalness={0.8}
+        />
+      </mesh>
+      
+      {/* Outer pulsing halo */}
+      <mesh scale={[1.5, 1.5, 1.5]}>
+        <sphereGeometry args={[0.065, 16, 16]} />
+        <meshBasicMaterial 
+          color={color} 
+          transparent 
+          opacity={status === 'anomaly' ? 0.25 : 0.12} 
+          wireframe
+        />
+      </mesh>
     </group>
   );
 };

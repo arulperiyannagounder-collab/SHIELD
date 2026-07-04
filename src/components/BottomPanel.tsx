@@ -17,7 +17,11 @@ interface ConsoleLogEntry {
 }
 
 interface BottomPanelProps {
-  activeTab: 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
+  collapsed?: boolean;
+  leftOffset?: string;
+  rightOffset?: string;
+  onCollapseToggle?: () => void;
+  activeTab: 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc';
   simulating: boolean;
   setSimulating: (sim: boolean) => void;
   timelineVal: number;
@@ -34,6 +38,11 @@ interface BottomPanelProps {
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
+  collapsed,
+  leftOffset,
+  rightOffset,
+  onCollapseToggle,
+  // ... other props
   activeTab,
   simulating,
   setSimulating,
@@ -104,7 +113,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   };
 
   return (
-    <div className="bottom-container">
+    <div className={"bottom-container" + (collapsed ? " collapsed" : "")} style={{ left: leftOffset, right: rightOffset }}>
       {/* Playback & Timeline Controls */}
       <div className="bottom-controls-bar">
         <div className="play-controls">
@@ -169,6 +178,23 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             <Terminal size={12} style={{ color: 'var(--accent-cyan)' }} />
             <span>TATA MOTORS R&D - DIAGNOSTIC DAQ STREAM</span>
           </div>
+          <button 
+            onClick={onCollapseToggle}
+            style={{ 
+              background: 'transparent', 
+              border: 'none', 
+              color: 'var(--text-muted)', 
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              fontSize: '10px',
+              marginRight: '12px'
+            }}
+            title="Hide Telemetry Panel"
+          >
+            <span>▼ HIDE</span>
+          </button>
           <button 
             onClick={clearConsoleLogs}
             style={{ 

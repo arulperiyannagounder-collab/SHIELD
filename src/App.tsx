@@ -3,6 +3,8 @@ import { LeftPanel } from './components/LeftPanel';
 import { RightPanel } from './components/RightPanel';
 import { BottomPanel } from './components/BottomPanel';
 import { ThreeCanvas } from './components/ThreeCanvas';
+import { ShieldEdgeNode } from './components/ShieldEdgeNode';
+import { ShieldControlCenter } from './components/ShieldControlCenter';
 import { Wrench, Sun, Moon } from 'lucide-react';
 import './App.css';
 
@@ -400,8 +402,27 @@ export const updateComponentPositionsFromSliders = (struct: VehicleStructure, cu
 
 export const App: React.FC = () => {
   // Active workflow stage tab
-  const [activeTab, setActiveTab] = useState<'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'>('stamping');
+  const [activeTab, setActiveTab] = useState<'shield' | 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'>('shield');
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState<boolean>(false);
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(false);
+  const [bottomPanelCollapsed, setBottomPanelCollapsed] = useState<boolean>(false);
   const [driveProfile, setDriveProfile] = useState<'static' | 'braking' | 'acceleration' | 'slalom' | 'pothole' | 'side_impact'>('static');
+
+  // SHIELD Edge Node (SEN) States
+  const [senLoadVal, setSenLoadVal] = useState<number>(3.5); // Default 3.5 kN
+  const [senVibeVal, setSenVibeVal] = useState<number>(0.12); // Default 0.12g
+  const [senDistVal, setSenDistVal] = useState<number>(40.0); // Default 40.0 mm
+  const [senInspectionState, setSenInspectionState] = useState<'idle' | 'running' | 'complete'>('idle');
+  const [hardwareConnected, setHardwareConnected] = useState<boolean>(false);
+  const serialReaderRef = useRef<any>(null);
+  const serialPortRef = useRef<any>(null);
+  const [senResult, setSenResult] = useState<'none' | 'pass' | 'fail'>('none');
+  const [senSerialLogs, setSenSerialLogs] = useState<string[]>([]);
+  const senInspectionCountRef = useRef<number>(0);
+  
+  // Serial throttling refs
+  const lastSerialUpdateRef = useRef<number>(0);
+  const pendingSerialDataRef = useRef<{ vibe?: number; load?: number; dist?: number }>({});
 
   // Quality Testing Ecosystem parameters
   const [gate1Status, setGate1Status] = useState<'nominal' | 'microcrack_detected'>('microcrack_detected');
@@ -511,9 +532,199 @@ export const App: React.FC = () => {
     setConsoleLogs([]);
   };
 
-  const handleTabChange = (tab: 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc') => {
+  const sendSerialCommand = async (cmd: string) => {
+    if (serialPortRef.current && serialPortRef.current.writable) {
+      try {
+        const writer = serialPortRef.current.writable.getWriter();
+        const encoder = new TextEncoder();
+        await writer.write(encoder.encode(cmd + "\n"));
+        writer.releaseLock();
+      } catch (e) {
+        console.error("Failed to write serial command:", e);
+      }
+    }
+  };
+
+  const connectHardware = async () => {
+    if (hardwareConnected) {
+      try {
+        if (serialReaderRef.current) {
+          await serialReaderRef.current.cancel();
+        }
+        if (serialPortRef.current) {
+          await serialPortRef.current.close();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+      setHardwareConnected(false);
+      addConsoleLog("Hardware DAQ Node disconnected.", "system");
+      return;
+    }
+
+    try {
+      const port = await (navigator as any).serial.requestPort();
+      await port.open({ baudRate: 9600 });
+      serialPortRef.current = port;
+      setHardwareConnected(true);
+      addConsoleLog("Hardware DAQ Node connected successfully!", "system");
+
+      const textDecoder = new TextDecoderStream();
+      port.readable.pipeTo(textDecoder.writable);
+      const reader = textDecoder.readable.getReader();
+      serialReaderRef.current = reader;
+
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        
+        buffer += value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            try {
+              const data = JSON.parse(trimmed);
+              let hasNewData = false;
+              if (data.az !== undefined) {
+                pendingSerialDataRef.current.vibe = Math.abs(data.az - 1.0);
+                hasNewData = true;
+              }
+              if (data.weight !== undefined) {
+                pendingSerialDataRef.current.load = data.weight / 100.0;
+                hasNewData = true;
+              }
+              if (data.distance !== undefined) {
+                pendingSerialDataRef.current.dist = data.distance * 10.0;
+                hasNewData = true;
+              }
+              if (data.button === 1 && senInspectionState !== 'running') {
+                triggerSenInspection();
+              }
+
+              if (hasNewData) {
+                const now = performance.now();
+                // Throttle state updates to 30fps (every 33ms) to prevent render lag
+                if (now - lastSerialUpdateRef.current >= 33) {
+                  if (pendingSerialDataRef.current.vibe !== undefined) setSenVibeVal(pendingSerialDataRef.current.vibe);
+                  if (pendingSerialDataRef.current.load !== undefined) setSenLoadVal(pendingSerialDataRef.current.load);
+                  if (pendingSerialDataRef.current.dist !== undefined) setSenDistVal(pendingSerialDataRef.current.dist);
+                  lastSerialUpdateRef.current = now;
+                  pendingSerialDataRef.current = {};
+                }
+              }
+
+              setSenSerialLogs(prev => [...prev.slice(-30), `[SERIAL IN]: ${trimmed}`]);
+            } catch (e) {
+              // Parse error
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Web Serial connection failed:", err);
+      addConsoleLog("Web Serial connection failed. Choose device port.", "warning");
+      setHardwareConnected(false);
+    }
+  };
+
+  // Bidirectional feedback to trigger physical buzzer & LED
+  useEffect(() => {
+    if (hardwareConnected) {
+      if (senResult === 'fail') {
+        sendSerialCommand("ALARM_ON");
+      } else if (senResult === 'pass') {
+        sendSerialCommand("ALARM_OFF");
+      }
+    }
+  }, [senResult, hardwareConnected]);
+
+  const triggerSenInspection = () => {
+    if (senInspectionState === 'running') return;
+    
+    setSenInspectionState('running');
+    setSenResult('none');
+    senInspectionCountRef.current += 1;
+    
+    const count = senInspectionCountRef.current;
+    const timestamp = Date.now() % 1000000;
+    
+    setSenSerialLogs([
+      `================================================`,
+      `SHIELD EDGE NODE (SEN) - INSPECTION REPORT #${count}`,
+      `Timestamp: ${timestamp} ms`,
+      `------------------------------------------------`,
+      `Initializing sensor readings...`
+    ]);
+
+    setTimeout(() => {
+      setSenSerialLogs(prev => [
+        ...prev,
+        `Reading Load Cell (HX711)...`,
+        `Load Cell (HX711):   ${senLoadVal.toFixed(2)} kN`
+      ]);
+    }, 400);
+
+    setTimeout(() => {
+      setSenSerialLogs(prev => [
+        ...prev,
+        `Reading Accelerometer (MPU6050)...`,
+        `Vibration (MPU6050): ${senVibeVal.toFixed(3)} g`
+      ]);
+    }, 800);
+
+    setTimeout(() => {
+      setSenSerialLogs(prev => [
+        ...prev,
+        `Reading Distance (HC-SR04)...`,
+        `Distance (HC-SR04):  ${senDistVal.toFixed(1)} mm`,
+        `------------------------------------------------`,
+        `Analyzing values against thresholds...`
+      ]);
+    }, 1200);
+
+    setTimeout(() => {
+      const isLoadOk = (senLoadVal >= 2.0 && senLoadVal <= 4.5);
+      const isVibeOk = (senVibeVal < 0.3);
+      const isDistOk = (senDistVal >= 35.0 && senDistVal <= 45.0);
+      const isPass = isLoadOk && isVibeOk && isDistOk;
+      
+      setSenResult(isPass ? 'pass' : 'fail');
+      setSenInspectionState('complete');
+      
+      setSenSerialLogs(prev => [
+        ...prev,
+        `Analysis Results:`,
+        `  - Load Check:       ${isLoadOk ? 'PASS' : 'FAIL (Threshold: 2.0 - 4.5 kN)'}`,
+        `  - Vibration Check:  ${isVibeOk ? 'PASS' : 'FAIL (Threshold: < 0.3 g)'}`,
+        `  - Distance Check:   ${isDistOk ? 'PASS' : 'FAIL (Threshold: 35.0 - 45.0 mm)'}`,
+        `------------------------------------------------`,
+        `FINAL RESULT: ${isPass ? 'PASS' : 'FAIL'}`,
+        isPass 
+          ? `SYSTEM STATUS: GREEN LED ON, BUZZER OFF`
+          : `SYSTEM STATUS: RED LED ON, BUZZER ACTIVATED [Beep-Beep-Beep]`,
+        `================================================`
+      ]);
+
+      if (!isPass) {
+        if (!isLoadOk) setGate3Status('uneven_load_detected');
+        addConsoleLog(`SEN Anomaly Alert: Inspection #${count} failed.`, 'warning');
+      } else {
+        addConsoleLog(`SEN Success: Inspection #${count} passed.`, 'system');
+      }
+    }, 1800);
+  };
+
+  const handleTabChange = (tab: 'shield' | 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc') => {
     setActiveTab(tab);
-    if (tab === 'stamping') {
+    if (tab === 'shield') {
+      addConsoleLog('SHIELD Control Center SCADA Dashboard loaded. Real-time monitoring active.', 'system');
+    } else if (tab === 'sen') {
+      addConsoleLog('SHIELD Edge Node (SEN) Interface loaded. Ready for hardware inspections.', 'system');
+    } else if (tab === 'stamping') {
       setViewMode('structural');
       if (viewTheme === 'realistic') setViewTheme('engineering');
       addConsoleLog('Gate 1: Component Stamping precision checks. ARS sensor active.', 'system');
@@ -715,8 +926,8 @@ export const App: React.FC = () => {
             <Wrench size={18} />
           </div>
           <div>
-            <h1 className="app-title">TATA MOTORS R&D - EV Engineering Studio</h1>
-            <p className="app-subtitle">CAD & DIGITAL TWIN WORKSTATION v2.4 • POWERED BY ANTIGRAVITY</p>
+            <h1 className="app-title">SHIELD Edge Node (SEN)</h1>
+            <p className="app-subtitle">STRUCTURAL HEALTH INTELLIGENCE FOR EV LINE DEFENSE</p>
           </div>
         </div>
 
@@ -794,6 +1005,20 @@ export const App: React.FC = () => {
       {/* Workflow Stage Tabs */}
       <div className="workflow-tabs-bar">
         <button 
+          className={`workflow-tab-btn ${activeTab === 'shield' ? 'active' : ''}`}
+          onClick={() => handleTabChange('shield')}
+        >
+          <span className="tab-index">SHIELD</span>
+          <span className="tab-title">SHIELD CONTROL CENTER</span>
+        </button>
+        <button 
+          className={`workflow-tab-btn ${activeTab === 'sen' ? 'active' : ''}`}
+          onClick={() => handleTabChange('sen')}
+        >
+          <span className="tab-index">SEN</span>
+          <span className="tab-title">SHIELD EDGE NODE</span>
+        </button>
+        <button 
           className={`workflow-tab-btn ${activeTab === 'stamping' ? 'active' : ''}`}
           onClick={() => handleTabChange('stamping')}
         >
@@ -831,143 +1056,303 @@ export const App: React.FC = () => {
       </div>
 
       {/* Main CAD Workspace Layout */}
-      <div className="studio-workspace">
+      <div className="studio-workspace" style={{ padding: activeTab === 'shield' ? '0' : '' }}>
         {/* Left Side: Trees & Library */}
-        <LeftPanel 
-          activeTab={activeTab}
-          selectedComponentId={selectedComponentId}
-          setSelectedComponentId={setSelectedComponentId}
-          selectedSensorId={selectedSensorId}
-          setSelectedSensorId={setSelectedSensorId}
-          activePlacingSensor={activePlacingSensor}
-          setActivePlacingSensor={setActivePlacingSensor}
-          activePlacingComponent={activePlacingComponent}
-          setActivePlacingComponent={setActivePlacingComponent}
-          placedSensors={placedSensors}
-          components={components}
-          setComponents={setComponents}
-          addConsoleLog={addConsoleLog}
-          driveProfile={driveProfile}
-          setDriveProfile={setDriveProfile}
-          // Custom states for Gates 1-5
-          gate1Status={gate1Status}
-          setGate1Status={setGate1Status}
-          gate2Status={gate2Status}
-          setGate2Status={setGate2Status}
-          gate3Status={gate3Status}
-          setGate3Status={setGate3Status}
-          stampingStrike={stampingStrike}
-          setStampingStrike={setStampingStrike}
-          weldInspect={weldInspect}
-          setWeldInspect={setWeldInspect}
-          ultrasonicPulse={ultrasonicPulse}
-          setUltrasonicPulse={setUltrasonicPulse}
-          mmcConcentration={mmcConcentration}
-          setMmcConcentration={setMmcConcentration}
-          sillThickness={sillThickness}
-          setSillThickness={setSillThickness}
-          materialType={materialType}
-          setMaterialType={setMaterialType}
-          boltTensions={boltTensions}
-          setBoltTensions={setBoltTensions}
-          selectedBolt={selectedBolt}
-          setSelectedBolt={setSelectedBolt}
-        />
+        {activeTab !== 'shield' && activeTab !== 'sen' && (
+          <LeftPanel 
+            collapsed={leftPanelCollapsed}
+            activeTab={activeTab as 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'}
+            selectedComponentId={selectedComponentId}
+            setSelectedComponentId={setSelectedComponentId}
+            selectedSensorId={selectedSensorId}
+            setSelectedSensorId={setSelectedSensorId}
+            activePlacingSensor={activePlacingSensor}
+            setActivePlacingSensor={setActivePlacingSensor}
+            activePlacingComponent={activePlacingComponent}
+            setActivePlacingComponent={setActivePlacingComponent}
+            placedSensors={placedSensors}
+            components={components}
+            setComponents={setComponents}
+            addConsoleLog={addConsoleLog}
+            driveProfile={driveProfile}
+            setDriveProfile={setDriveProfile}
+            // Custom states for Gates 1-5
+            gate1Status={gate1Status}
+            setGate1Status={setGate1Status}
+            gate2Status={gate2Status}
+            setGate2Status={setGate2Status}
+            gate3Status={gate3Status}
+            setGate3Status={setGate3Status}
+            stampingStrike={stampingStrike}
+            setStampingStrike={setStampingStrike}
+            weldInspect={weldInspect}
+            setWeldInspect={setWeldInspect}
+            ultrasonicPulse={ultrasonicPulse}
+            setUltrasonicPulse={setUltrasonicPulse}
+            mmcConcentration={mmcConcentration}
+            setMmcConcentration={setMmcConcentration}
+            sillThickness={sillThickness}
+            setSillThickness={setSillThickness}
+            materialType={materialType}
+            setMaterialType={setMaterialType}
+            boltTensions={boltTensions}
+            setBoltTensions={setBoltTensions}
+            selectedBolt={selectedBolt}
+            setSelectedBolt={setSelectedBolt}
+            // SEN props
+            senLoadVal={senLoadVal}
+            setSenLoadVal={setSenLoadVal}
+            senVibeVal={senVibeVal}
+            setSenVibeVal={setSenVibeVal}
+            senDistVal={senDistVal}
+            setSenDistVal={setSenDistVal}
+            senInspectionState={senInspectionState}
+            triggerSenInspection={triggerSenInspection}
+            senResult={senResult}
+          />
+        )}
 
-        {/* Center: WebGL CAD Viewport */}
-        <ThreeCanvas 
-          activeTab={activeTab}
-          driveProfile={driveProfile}
-          vehicleStructure={vehicleStructure}
-          placedSensors={placedSensors}
-          setPlacedSensors={setPlacedSensors}
-          components={components}
-          setComponents={setComponents}
-          activePlacingSensor={activePlacingSensor}
-          setActivePlacingSensor={setActivePlacingSensor}
-          activePlacingComponent={activePlacingComponent}
-          setActivePlacingComponent={setActivePlacingComponent}
-          selectedComponentId={selectedComponentId}
-          setSelectedComponentId={setSelectedComponentId}
-          selectedSensorId={selectedSensorId}
-          setSelectedSensorId={setSelectedSensorId}
-          focusTargetId={focusTargetId}
-          setFocusTargetId={setFocusTargetId}
-          addConsoleLog={addConsoleLog}
-          simulating={simulating}
-          timelineVal={timelineVal}
-          viewMode={viewMode}
-          setViewMode={setViewMode}
-          transformMode={transformMode}
-          setTransformMode={setTransformMode}
-          viewTheme={viewTheme}
-          colorMode={colorMode}
-          // Custom states for Gates 1-5 3D Rendering
-          stampingStrike={stampingStrike}
-          weldInspect={weldInspect}
-          ultrasonicPulse={ultrasonicPulse}
-          boltTensions={boltTensions}
-          selectedBolt={selectedBolt}
-          setSelectedBolt={setSelectedBolt}
-          materialType={materialType}
-          mmcConcentration={mmcConcentration}
-          sillThickness={sillThickness}
-          gate1Status={gate1Status}
-          gate2Status={gate2Status}
-          gate3Status={gate3Status}
-        />
+        {/* Center: WebGL CAD Viewport, Shield Edge Node, or SHIELD Control Center */}
+        {activeTab === 'shield' ? (
+          <ShieldControlCenter 
+            colorMode={colorMode}
+            gate1Status={gate1Status}
+            setGate1Status={setGate1Status}
+            gate2Status={gate2Status}
+            setGate2Status={setGate2Status}
+            gate3Status={gate3Status}
+            setGate3Status={setGate3Status}
+            boltTensions={boltTensions}
+            setBoltTensions={setBoltTensions}
+            addConsoleLog={addConsoleLog}
+            materialType={materialType}
+            setMaterialType={setMaterialType}
+            mmcConcentration={mmcConcentration}
+            senLoadVal={senLoadVal}
+            senVibeVal={senVibeVal}
+            senDistVal={senDistVal}
+            hardwareConnected={hardwareConnected}
+            setSenLoadVal={setSenLoadVal}
+            setSenVibeVal={setSenVibeVal}
+            setSenDistVal={setSenDistVal}
+          />
+        ) : activeTab === 'sen' ? (
+          <ShieldEdgeNode 
+            loadVal={senLoadVal}
+            vibeVal={senVibeVal}
+            distVal={senDistVal}
+            inspectionState={senInspectionState}
+            result={senResult}
+            serialLogs={senSerialLogs}
+            setSerialLogs={setSenSerialLogs}
+            triggerInspection={triggerSenInspection}
+            hardwareConnected={hardwareConnected}
+            connectHardware={connectHardware}
+          />
+        ) : (
+          <ThreeCanvas 
+            activeTab={activeTab as 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'}
+            driveProfile={driveProfile}
+            vehicleStructure={vehicleStructure}
+            placedSensors={placedSensors}
+            setPlacedSensors={setPlacedSensors}
+            components={components}
+            setComponents={setComponents}
+            activePlacingSensor={activePlacingSensor}
+            setActivePlacingSensor={setActivePlacingSensor}
+            activePlacingComponent={activePlacingComponent}
+            setActivePlacingComponent={setActivePlacingComponent}
+            selectedComponentId={selectedComponentId}
+            setSelectedComponentId={setSelectedComponentId}
+            selectedSensorId={selectedSensorId}
+            setSelectedSensorId={setSelectedSensorId}
+            focusTargetId={focusTargetId}
+            setFocusTargetId={setFocusTargetId}
+            addConsoleLog={addConsoleLog}
+            simulating={simulating}
+            timelineVal={timelineVal}
+            viewMode={viewMode}
+            setViewMode={setViewMode}
+            transformMode={transformMode}
+            setTransformMode={setTransformMode}
+            viewTheme={viewTheme}
+            colorMode={colorMode}
+            // Custom states for Gates 1-5 3D Rendering
+            stampingStrike={stampingStrike}
+            weldInspect={weldInspect}
+            ultrasonicPulse={ultrasonicPulse}
+            boltTensions={boltTensions}
+            selectedBolt={selectedBolt}
+            setSelectedBolt={setSelectedBolt}
+            materialType={materialType}
+            mmcConcentration={mmcConcentration}
+            sillThickness={sillThickness}
+            gate1Status={gate1Status}
+            gate2Status={gate2Status}
+            gate3Status={gate3Status}
+          />
+        )}
 
         {/* Bottom Playback & Scrubber overlaying canvas */}
-        <BottomPanel 
-          activeTab={activeTab}
-          simulating={simulating}
-          setSimulating={setSimulating}
-          timelineVal={timelineVal}
-          setTimelineVal={setTimelineVal}
-          consoleLogs={consoleLogs}
-          clearConsoleLogs={clearConsoleLogs}
-          addConsoleLog={addConsoleLog}
-          placedSensors={placedSensors}
-          viewTheme={viewTheme}
-          // Custom states
-          boltTensions={boltTensions}
-          materialType={materialType}
-        />
+        {activeTab !== 'shield' && activeTab !== 'sen' && (
+          <BottomPanel 
+            collapsed={bottomPanelCollapsed}
+            leftOffset={leftPanelCollapsed ? '16px' : '346px'}
+            rightOffset={rightPanelCollapsed ? '16px' : '346px'}
+            onCollapseToggle={() => setBottomPanelCollapsed(!bottomPanelCollapsed)}
+            activeTab={activeTab as 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'}
+            simulating={simulating}
+            setSimulating={setSimulating}
+            timelineVal={timelineVal}
+            setTimelineVal={setTimelineVal}
+            consoleLogs={consoleLogs}
+            clearConsoleLogs={clearConsoleLogs}
+            addConsoleLog={addConsoleLog}
+            placedSensors={placedSensors}
+            viewTheme={viewTheme}
+            // Custom states
+            boltTensions={boltTensions}
+            materialType={materialType}
+          />
+        )}
 
         {/* Right Side: FEA and Sensor settings inspectors */}
-        <RightPanel 
-          activeTab={activeTab}
-          selectedComponentId={selectedComponentId}
-          setSelectedComponentId={setSelectedComponentId}
-          selectedSensorId={selectedSensorId}
-          setSelectedSensorId={setSelectedSensorId}
-          vehicleStructure={vehicleStructure}
-          setVehicleStructure={setVehicleStructure}
-          placedSensors={placedSensors}
-          setPlacedSensors={setPlacedSensors}
-          addConsoleLog={addConsoleLog}
-          setFocusTargetId={setFocusTargetId}
-          simulating={simulating}
-          components={components}
-          setComponents={setComponents}
-          transformMode={transformMode}
-          setTransformMode={setTransformMode}
-          driveProfile={driveProfile}
-          // Custom states
-          materialType={materialType}
-          setMaterialType={setMaterialType}
-          mmcConcentration={mmcConcentration}
-          setMmcConcentration={setMmcConcentration}
-          sillThickness={sillThickness}
-          setSillThickness={setSillThickness}
-          boltTensions={boltTensions}
-          setBoltTensions={setBoltTensions}
-          selectedBolt={selectedBolt}
-          setSelectedBolt={setSelectedBolt}
-          gate1Status={gate1Status}
-          gate2Status={gate2Status}
-          gate3Status={gate3Status}
-        />
+        {activeTab !== 'shield' && activeTab !== 'sen' && (
+          <RightPanel 
+            collapsed={rightPanelCollapsed}
+            activeTab={activeTab as 'sen' | 'stamping' | 'welding' | 'marriage' | 'twin' | 'mmc'}
+            selectedComponentId={selectedComponentId}
+            setSelectedComponentId={setSelectedComponentId}
+            selectedSensorId={selectedSensorId}
+            setSelectedSensorId={setSelectedSensorId}
+            vehicleStructure={vehicleStructure}
+            setVehicleStructure={setVehicleStructure}
+            placedSensors={placedSensors}
+            setPlacedSensors={setPlacedSensors}
+            addConsoleLog={addConsoleLog}
+            setFocusTargetId={setFocusTargetId}
+            simulating={simulating}
+            components={components}
+            setComponents={setComponents}
+            transformMode={transformMode}
+            setTransformMode={setTransformMode}
+            driveProfile={driveProfile}
+            // Custom states
+            materialType={materialType}
+            setMaterialType={setMaterialType}
+            mmcConcentration={mmcConcentration}
+            setMmcConcentration={setMmcConcentration}
+            sillThickness={sillThickness}
+            setSillThickness={setSillThickness}
+            boltTensions={boltTensions}
+            setBoltTensions={setBoltTensions}
+            selectedBolt={selectedBolt}
+            setSelectedBolt={setSelectedBolt}
+            gate1Status={gate1Status}
+            gate2Status={gate2Status}
+            gate3Status={gate3Status}
+            // SEN props
+            senLoadVal={senLoadVal}
+            senVibeVal={senVibeVal}
+            senDistVal={senDistVal}
+            senInspectionState={senInspectionState}
+          />
+        )}
+
+        {/* Floating Workspace Panel Toggles */}
+        {activeTab !== 'shield' && activeTab !== 'sen' && (
+          <>
+            {/* Left panel chevron */}
+            <button 
+              onClick={() => setLeftPanelCollapsed(!leftPanelCollapsed)}
+              style={{
+                position: 'absolute',
+                left: leftPanelCollapsed ? '4px' : '314px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                zIndex: 100,
+                width: '16px',
+                height: '38px',
+                background: 'rgba(10, 15, 30, 0.85)',
+                border: '1px solid var(--panel-border)',
+                borderRadius: '0 6px 6px 0',
+                color: 'var(--accent-cyan)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '9px',
+                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                boxShadow: '0 4px 10px rgba(0,0,0,0.5)',
+                backdropFilter: 'blur(8px)'
+              }}
+              title={leftPanelCollapsed ? "Expand Left Panel" : "Collapse Left Panel"}
+            >
+              <span>{leftPanelCollapsed ? '▶' : '◀'}</span>
+            </button>
+
+            {/* Right panel chevron */}
+            <button 
+              onClick={() => setRightPanelCollapsed(!rightPanelCollapsed)}
+              style={{
+                position: 'absolute',
+                right: rightPanelCollapsed ? '4px' : '314px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                zIndex: 100,
+                width: '16px',
+                height: '38px',
+                background: 'rgba(10, 15, 30, 0.85)',
+                border: '1px solid var(--panel-border)',
+                borderRadius: '6px 0 0 6px',
+                color: 'var(--accent-cyan)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '9px',
+                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                boxShadow: '0 4px 10px rgba(0,0,0,0.5)',
+                backdropFilter: 'blur(8px)'
+              }}
+              title={rightPanelCollapsed ? "Expand Right Panel" : "Collapse Right Panel"}
+            >
+              <span>{rightPanelCollapsed ? '◀' : '▶'}</span>
+            </button>
+
+            {/* Bottom panel restore tab */}
+            {bottomPanelCollapsed && (
+              <button
+                onClick={() => setBottomPanelCollapsed(false)}
+                style={{
+                  position: 'absolute',
+                  bottom: '12px',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 100,
+                  width: '140px',
+                  height: '24px',
+                  background: 'rgba(10, 15, 30, 0.85)',
+                  border: '1px solid var(--panel-border)',
+                  borderRadius: '6px 6px 0 0',
+                  color: 'var(--accent-cyan)',
+                  fontSize: '9px',
+                  fontWeight: 'bold',
+                  letterSpacing: '0.04em',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  boxShadow: '0 -4px 10px rgba(0,0,0,0.5)',
+                  backdropFilter: 'blur(8px)'
+                }}
+              >
+                <span>▲ EXPAND TELEMETRY</span>
+              </button>
+            )}
+          </>
+        )}
       </div>
     </div>
   );
